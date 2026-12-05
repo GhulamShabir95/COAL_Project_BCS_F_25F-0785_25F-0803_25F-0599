@@ -14,24 +14,23 @@ Developed as the semester project for **EL2003 – Computer Organization and Ass
 
 ## 📸 Gameplay Screenshots
 
-| Title Screen | 
-| :---: |
-| <img width="640" height="400" alt="Mario (1)" src="https://github.com/user-attachments/assets/15a056e5-9053-4fa4-a0c9-47f2af67b6dd" />
- | <img width="641" height="402" alt="Mario (2)" src="https://github.com/user-attachments/assets/091982fb-74ab-409f-b036-6232c94213d0" />
-|<img width="642" height="398" alt="Mario (11)" src="https://github.com/user-attachments/assets/804209e2-0c46-41ee-9c86-cba125afd04b" />
- |
+| Title Screen | Gameplay |
+| :---: | :---:|
+| <img width="450" height="280" alt="Mario (1)" src="https://github.com/user-attachments/assets/15a056e5-9053-4fa4-a0c9-47f2af67b6dd" />| <img width="455" height="283" alt="Mario (2)" src="https://github.com/user-attachments/assets/091982fb-74ab-409f-b036-6232c94213d0" />|
+|<img width="450" height="280" alt="Mario (11)" src="https://github.com/user-attachments/assets/804209e2-0c46-41ee-9c86-cba125afd04b" />|<img width="450" height="280" alt="Mario (7)" src="https://github.com/user-attachments/assets/4d155c9c-bbd5-4d04-984f-8f75e475d983" />
+
+
 | **Title Menu (`START GAME` / `EXIT`)** | **World 1-1 Start & Top Status HUD** |
 
-| Pause Overlay & Level Complete |
-| :---: |
-|<img width="635" height="400" alt="Mario (10)" src="https://github.com/user-attachments/assets/f0031f90-f623-40a4-a1bf-55db4e203ec5" />
-| <img width="642" height="403" alt="Mario (12)" src="https://github.com/user-attachments/assets/2e2504c1-3353-42e5-bc98-7bdadc3768d0" />
+| Pause Overlay | Level Complete |
+|  :---:  |  :--:  |
+|<img width="450" height="280" alt="Mario (10)" src="https://github.com/user-attachments/assets/f0031f90-f623-40a4-a1bf-55db4e203ec5" /> | <img width="450" height="283" alt="Mario (12)" src="https://github.com/user-attachments/assets/2e2504c1-3353-42e5-bc98-7bdadc3768d0" />
 |
 | **Pause State (`P` to Resume)** | **Stage Summary & Time Bonus (`× 50`)** |
 
 | Game Over Screen |
 | :---: |
-|<img width="634" height="388" alt="Mario (9)" src="https://github.com/user-attachments/assets/886f90eb-b9f8-4bd7-bf16-f563e1685ba7" />
+|<img width="450" height="278" alt="Mario (9)" src="https://github.com/user-attachments/assets/886f90eb-b9f8-4bd7-bf16-f563e1685ba7" />
 
  |
 | **Final Score, Coins & Time Summary** |
