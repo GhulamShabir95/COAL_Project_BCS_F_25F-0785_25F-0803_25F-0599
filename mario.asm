@@ -1472,3 +1472,905 @@ MarioProbeColumn:
         pop     bp
         ret     2
 
+; ----------------------------------------------------------------------
+;  Name              : MarioMoveX
+;  Purpose           : Adds 8.8 velocity [mario_vx] to [mario_x]:[mario_xf]
+;                      and snaps Mario flush against any wall hit.
+;  Inputs            : [mario_x], [mario_xf], [mario_vx].
+;  Outputs           : Updates [mario_x], [mario_xf], and zeroes [mario_vx]
+;                      on wall collision.
+;  Registers Changed : None (PUSHA/POPA).
+; ----------------------------------------------------------------------
+MarioMoveX:
+        pusha
+        mov     ax, [mario_vx]
+        mov     bl, al                  ; fraction
+        mov     al, ah                  ; whole pixels (signed)
+        cbw
+        add     [mario_xf], bl
+        adc     [mario_x], ax           ; carry of the fraction joins in
+        cmp     word [mario_vx], 0
+        jl      .left
+        jg      .right
+        jmp     .done
+.right:
+        mov     ax, [mario_x]
+        add     ax, 13                  ; right edge of the 12-pixel hitbox
+        push    ax
+        call    MarioProbeColumn
+        cmp     ax, 0
+        je      .done
+        mov     ax, [mario_x]
+        add     ax, 13
+        and     ax, 0FFF0h              ; left edge of the wall tile
+        sub     ax, 14
+        mov     [mario_x], ax
+        mov     word [mario_vx], 0
+        mov     byte [mario_xf], 0
+        jmp     .done
+.left:
+        mov     ax, [mario_x]
+        add     ax, 2                   ; left edge of the hitbox
+        push    ax
+        call    MarioProbeColumn
+        cmp     ax, 0
+        je      .done
+        mov     ax, [mario_x]
+        add     ax, 2
+        and     ax, 0FFF0h
+        add     ax, 16                  ; right edge of the wall tile
+        sub     ax, 2
+        mov     [mario_x], ax
+        mov     word [mario_vx], 0
+        mov     byte [mario_xf], 0
+.done:
+        popa
+        ret
+
+; ----------------------------------------------------------------------
+;  Name              : MarioStepY
+;  Purpose           : Adds 8.8 vertical velocity [mario_vy] to [mario_y]:[mario_yf].
+;  Inputs            : [mario_y], [mario_yf], [mario_vy].
+;  Outputs           : Updates [mario_y] and [mario_yf].
+;  Registers Changed : None.
+; ----------------------------------------------------------------------
+MarioStepY:
+        push    ax
+        push    bx
+        mov     ax, [mario_vy]
+        mov     bl, al
+        mov     al, ah
+        cbw
+        add     [mario_yf], bl
+        adc     [mario_y], ax
+        pop     bx
+        pop     ax
+        ret
+
+; ----------------------------------------------------------------------
+;  Name              : MarioMoveY
+;  Purpose           : Advances Mario vertically, lands on solid floors,
+;                      and triggers center-prioritized head bonks on ceilings.
+;  Inputs            : [mario_x], [mario_y], [mario_vy].
+;  Outputs           : Updates [mario_y], [mario_vy], [on_ground],
+;                      [stomp_chain], [jump_active], and calls HitBlock.
+;  Registers Changed : None (PUSHA/POPA).
+; ----------------------------------------------------------------------
+MarioMoveY:
+        pusha
+        mov     byte [on_ground], 0
+        call    MarioStepY
+        cmp     word [mario_vy], 0
+        jl      .rising
+        mov     dx, [mario_y]           ; first pixel row under the feet
+        mov     bx, [mario_x]
+        add     bx, 2
+        push    bx
+        push    dx
+        call    IsSolid
+        mov     cx, ax
+        mov     bx, [mario_x]
+        add     bx, 13
+        push    bx
+        push    dx
+        call    IsSolid
+        or      cx, ax
+        jnz     .landed                  ; continue only when a floor was found
+        jmp     .done                   ; nothing below: still in the air
+.landed:
+        mov     ax, [mario_y]           ; landed: stand on the tile top
+        and     ax, 0FFF0h
+        mov     [mario_y], ax
+        mov     byte [mario_yf], 0
+        mov     word [mario_vy], 0
+        mov     byte [on_ground], 1
+        mov     word [stomp_chain], 0   ; landing ends the stomp chain
+        mov     byte [jump_active], 0
+        jmp     .done
+.rising:
+        call    MarioHeight
+        mov     si, ax                  ; si = height
+        mov     dx, [mario_y]
+        sub     dx, si                  ; dx = top pixel row of the head
+        xor     cx, cx                  ; cx = hit flag (0 = none)
+        mov     bx, [mario_x]
+        add     bx, 8                   ; centre of the head (priority)
+        push    bx
+        push    dx
+        call    IsSolid
+        or      cx, ax
+        jz      .chk_left
+        mov     di, bx                  ; record centre X
+.chk_left:
+        mov     bx, [mario_x]
+        add     bx, 2                   ; left edge of the head
+        push    bx
+        push    dx
+        call    IsSolid
+        cmp     ax, 0
+        je      .chk_right
+        cmp     cx, 0
+        jne     .chk_right              ; keep centre if already hit
+        mov     cx, 1
+        mov     di, bx                  ; record left X
+.chk_right:
+        mov     bx, [mario_x]
+        add     bx, 13                  ; right edge of the head
+        push    bx
+        push    dx
+        call    IsSolid
+        cmp     ax, 0
+        je      .head_hit
+        cmp     cx, 0
+        jne     .head_hit               ; keep centre/left if already hit
+        mov     cx, 1
+        mov     di, bx                  ; record right X
+.head_hit:
+        cmp     cx, 0
+        je      .done
+        push    di
+        push    dx
+        call    HitBlock                ; trigger the block that was actually hit
+        mov     ax, dx
+        and     ax, 0FFF0h
+        add     ax, TILE                ; bottom edge of the tile
+        add     ax, si                  ; head just under it
+        mov     [mario_y], ax
+        mov     byte [mario_yf], 0
+        mov     word [mario_vy], 0      ; he starts to fall
+        mov     byte [jump_active], 0
+.done:
+        popa
+        ret
+
+; ======================================================================
+;  MODULE 12 : blocks, coins, power-ups
+; ======================================================================
+
+; ----------------------------------------------------------------------
+;  Name              : HitBlock
+;  Purpose           : Handles overhead head-bonk actions on bricks (break
+;                      if Super +50), coin '?' blocks (+200), and mushroom
+;                      '?' blocks (spawn mushroom).
+;  Inputs            : [BP+6] = world X, [BP+4] = world Y of hit tile.
+;  Outputs           : Updates [map_work], score/coins, or spawns mushroom.
+;  Registers Changed : None (cleans 4 bytes from stack).
+; ----------------------------------------------------------------------
+HitBlock:
+        push    bp
+        mov     bp, sp
+        pusha
+        push    word [bp+6]
+        push    word [bp+4]
+        call    TileOffset
+        mov     si, ax
+        mov     al, [map_work+si]
+        cmp     al, TILE_BRICK
+        jne     .qcoin
+        cmp     byte [form], 1
+        jne     .done                   ; Small Mario only bumps it
+        mov     byte [map_work+si], TILE_SKY
+        push    word 50
+        call    AddScore
+        jmp     .done
+.qcoin:
+        cmp     al, TILE_QCOIN
+        jne     .qmush
+        mov     byte [map_work+si], TILE_EMPTY
+        call    CollectCoin
+        jmp     .done
+.qmush:
+        cmp     al, TILE_QMUSH
+        jne     .done
+        mov     byte [map_work+si], TILE_EMPTY
+        mov     ax, [bp+6]
+        and     ax, 0FFF0h              ; left edge of the block
+        mov     bx, [bp+4]
+        and     bx, 0FFF0h              ; top edge of the block
+        push    ax
+        push    bx
+        call    SpawnMushroom
+.done:
+        popa
+        pop     bp
+        ret     4
+
+; ----------------------------------------------------------------------
+;  Name              : SpawnMushroom
+;  Purpose           : Initializes a Super Mushroom entity in the first
+;                      available slot of the [enemies] record table.
+;  Inputs            : [BP+6] = spawn X, [BP+4] = spawn feet Y.
+;  Outputs           : Populates a free 16-byte record with T_MUSH.
+;  Registers Changed : None (cleans 4 bytes from stack).
+; ----------------------------------------------------------------------
+SpawnMushroom:
+        push    bp
+        mov     bp, sp
+        pusha
+        mov     si, enemies
+        mov     cx, MAX_ENT
+.find:
+        cmp     byte [si+E_TYPE], T_NONE
+        je      .use
+        add     si, E_SIZE
+        dec     cx
+        jnz     .find
+        jmp     .done
+.use:
+        mov     byte [si+E_TYPE], T_MUSH
+        mov     byte [si+E_STATE], S_WALK
+        mov     ax, [bp+6]
+        mov     [si+E_X], ax
+        mov     ax, [bp+4]
+        mov     [si+E_Y], ax
+        mov     byte [si+E_ACC], 0
+        mov     byte [si+E_DIR], 1
+        mov     byte [si+E_TIMER], 0
+        mov     byte [si+E_GRACE], 0
+.done:
+        popa
+        pop     bp
+        ret     4
+
+; ----------------------------------------------------------------------
+;  Name              : TouchTile
+;  Purpose           : Collects floating coin tiles (+200) and detects
+;                      flagpole contact at world pixel (px, py).
+;  Inputs            : [BP+6] = px, [BP+4] = py.
+;  Outputs           : Clears collected coin in [map_work] or sets
+;                      [flag_hit] = 1 and [flag_col].
+;  Registers Changed : None (cleans 4 bytes from stack).
+; ----------------------------------------------------------------------
+TouchTile:
+        push    bp
+        mov     bp, sp
+        pusha
+        mov     ax, [bp+6]
+        cmp     ax, 0
+        jl      .done
+        cmp     ax, LEVEL_PIX
+        jge     .done
+        mov     ax, [bp+4]
+        cmp     ax, 0
+        jl      .done
+        cmp     ax, 192
+        jge     .done
+        push    word [bp+6]
+        push    word [bp+4]
+        call    GetTile
+        cmp     al, TILE_COIN
+        jne     .flag
+        push    word [bp+6]
+        push    word [bp+4]
+        call    TileOffset
+        mov     si, ax
+        mov     byte [map_work+si], TILE_SKY
+        call    CollectCoin
+        jmp     .done
+.flag:
+        cmp     al, TILE_FLAG
+        jne     .done
+        mov     byte [flag_hit], 1
+        mov     ax, [bp+6]
+        shr     ax, 4
+        mov     [flag_col], ax
+.done:
+        popa
+        pop     bp
+        ret     4
+
+; ----------------------------------------------------------------------
+;  Name              : TouchRow
+;  Purpose           : Calls TouchTile at both left (x+2) and right (x+13)
+;                      hitbox edges for world height py.
+;  Inputs            : [BP+4] = world Y row to check.
+;  Outputs           : Triggers coin collection or flagpole hit if touched.
+;  Registers Changed : None (cleans 2 bytes from stack).
+; ----------------------------------------------------------------------
+TouchRow:
+        push    bp
+        mov     bp, sp
+        push    ax
+        mov     ax, [mario_x]
+        add     ax, 2
+        push    ax
+        push    word [bp+4]
+        call    TouchTile
+        mov     ax, [mario_x]
+        add     ax, 13
+        push    ax
+        push    word [bp+4]
+        call    TouchTile
+        pop     ax
+        pop     bp
+        ret     2
+
+; ----------------------------------------------------------------------
+;  Name              : MarioTouchTiles
+;  Purpose           : Probes feet, midpoint, and head rows of Mario's
+;                      hitbox for floating coins and the flagpole.
+;  Inputs            : [mario_x], [mario_y], [form].
+;  Outputs           : Calls TouchRow at three vertical levels.
+;  Registers Changed : None (PUSHA/POPA).
+; ----------------------------------------------------------------------
+MarioTouchTiles:
+        pusha
+        call    MarioHeight
+        mov     si, ax
+        mov     ax, [mario_y]
+        dec     ax
+        push    ax
+        call    TouchRow
+        mov     ax, [mario_y]
+        mov     bx, si
+        shr     bx, 1
+        sub     ax, bx
+        push    ax
+        call    TouchRow
+        mov     ax, [mario_y]
+        sub     ax, si
+        push    ax
+        call    TouchRow
+        popa
+        ret
+
+; ======================================================================
+;  MODULE 10 : rectangle overlap
+; ======================================================================
+
+; ----------------------------------------------------------------------
+;  Name              : RectOverlap
+;  Purpose           : Tests whether two axis-aligned bounding boxes
+;                      (rect A and rect B) intersect.
+;  Inputs            : [BP+18..12] = ax, ay, aw, ah;
+;                      [BP+10..4]  = bx, by, bw, bh.
+;  Outputs           : AX = 1 if overlapping, else AX = 0.
+;  Registers Changed : AX (cleans 16 bytes from stack).
+; ----------------------------------------------------------------------
+RectOverlap:
+        push    bp
+        mov     bp, sp
+        mov     ax, [bp+10]
+        add     ax, [bp+6]              ; b.x + b.w
+        cmp     [bp+18], ax             ; a.x < b.x + b.w ?
+        jge     .no
+        mov     ax, [bp+18]
+        add     ax, [bp+14]             ; a.x + a.w
+        cmp     [bp+10], ax
+        jge     .no
+        mov     ax, [bp+8]
+        add     ax, [bp+4]              ; b.y + b.h
+        cmp     [bp+16], ax
+        jge     .no
+        mov     ax, [bp+16]
+        add     ax, [bp+12]             ; a.y + a.h
+        cmp     [bp+8], ax
+        jge     .no
+        mov     ax, 1
+        jmp     .out
+.no:
+        xor     ax, ax
+.out:
+        pop     bp
+        ret     16
+
+; ======================================================================
+;  MODULE 11 : enemies, shells, mushrooms
+; ======================================================================
+
+; ----------------------------------------------------------------------
+;  Name              : UpdateEnemies
+;  Purpose           : Step 4 of gameplay frame; iterates through all 12
+;                      records in [enemies] and updates each active entity.
+;  Inputs            : [enemies] table.
+;  Outputs           : Updates positions, states, and timers of entities.
+;  Registers Changed : None (PUSHA/POPA).
+; ----------------------------------------------------------------------
+UpdateEnemies:
+        pusha
+        mov     si, enemies
+        mov     cx, MAX_ENT
+.next:
+        push    si
+        call    UpdateOneEnemy
+        add     si, E_SIZE
+        dec     cx
+        jnz     .next
+        popa
+        ret
+
+; ----------------------------------------------------------------------
+;  Name              : UpdateOneEnemy
+;  Purpose           : Updates one entity record: spawn activation, despawn
+;                      checks, grace decay, flat timer, fall, walk, shell kills.
+;  Inputs            : [BP+4] = pointer to 16-byte entity record.
+;  Outputs           : Updates record fields or sets E_TYPE = T_NONE.
+;  Registers Changed : None (cleans 2 bytes from stack).
+; ----------------------------------------------------------------------
+UpdateOneEnemy:
+        push    bp
+        mov     bp, sp
+        pusha
+        mov     bx, [bp+4]
+        cmp     byte [bx+E_TYPE], T_NONE
+        je      .done
+        mov     ax, [bx+E_X]
+        sub     ax, [camera_x]
+        cmp     ax, -32                 ; far left of the screen: remove
+        jl      .remove
+        cmp     word [bx+E_Y], 224      ; fell below the map: remove
+        jge     .remove
+        cmp     byte [bx+E_STATE], S_WAIT
+        jne     .active
+        mov     ax, [camera_x]
+        add     ax, SCREEN_W+16         ; one tile outside the screen
+        cmp     [bx+E_X], ax
+        jge     .done
+        mov     byte [bx+E_STATE], S_WALK
+        jmp     .done
+.active:
+        cmp     byte [bx+E_GRACE], 0
+        je      .nograce
+        dec     byte [bx+E_GRACE]
+.nograce:
+        cmp     byte [bx+E_STATE], S_FLAT
+        jne     .moving
+        dec     byte [bx+E_TIMER]       ; flat Goomba: wait, then vanish
+        jnz     .done
+        jmp     .remove
+.moving:
+        push    bx
+        call    EnemyFall
+        cmp     ax, 0
+        jne     .done                   ; still falling this frame
+        cmp     byte [bx+E_STATE], S_SHELL
+        je      .done                   ; a stationary shell does not walk
+        push    bx
+        call    EnemyWalk
+        cmp     byte [bx+E_STATE], S_SLIDE
+        jne     .done
+        push    bx
+        call    ShellKills
+        jmp     .done
+.remove:
+        mov     byte [bx+E_TYPE], T_NONE
+.done:
+        popa
+        pop     bp
+        ret     2
+
+; ----------------------------------------------------------------------
+;  Name              : EnemyFall
+;  Purpose           : Drops an entity by 2 pixels if there is no solid
+;                      floor directly beneath its horizontal center.
+;  Inputs            : [BP+4] = pointer to 16-byte entity record.
+;  Outputs           : AX = 1 if entity fell 2 pixels, else AX = 0.
+;  Registers Changed : AX (cleans 2 bytes from stack).
+; ----------------------------------------------------------------------
+EnemyFall:
+        push    bp
+        mov     bp, sp
+        push    bx
+        mov     bx, [bp+4]
+        mov     ax, [bx+E_X]
+        add     ax, 8
+        push    ax
+        push    word [bx+E_Y]
+        call    IsSolid
+        cmp     ax, 0
+        jne     .ground
+        add     word [bx+E_Y], 2
+        mov     ax, 1
+        jmp     .out
+.ground:
+        xor     ax, ax
+.out:
+        pop     bx
+        pop     bp
+        ret     2
+
+; ----------------------------------------------------------------------
+;  Name              : EnemyWalk
+;  Purpose           : Moves an entity horizontally using 8.8 speed
+;                      accumulation and reverses direction at walls,
+;                      ledges (walking Koopas), or other walking enemies.
+;  Inputs            : [BP+4] = pointer to 16-byte entity record.
+;  Outputs           : Updates [E_X], [E_ACC], and [E_DIR].
+;  Registers Changed : None (cleans 2 bytes from stack).
+; ----------------------------------------------------------------------
+EnemyWalk:
+        push    bp
+        mov     bp, sp
+        pusha
+        mov     bx, [bp+4]
+        mov     ax, GOOMBA_SPEED
+        cmp     byte [bx+E_TYPE], T_KOOPA
+        jne     .notkoopa
+        mov     ax, KOOPA_SPEED
+        cmp     byte [bx+E_STATE], S_SLIDE
+        jne     .speedok
+        mov     ax, SHELL_SPEED
+        jmp     .speedok
+.notkoopa:
+        cmp     byte [bx+E_TYPE], T_MUSH
+        jne     .speedok
+        mov     ax, MUSH_SPEED
+.speedok:
+        add     [bx+E_ACC], al          ; fraction part
+        mov     al, ah                  ; whole pixels
+        mov     ah, 0
+        adc     al, 0                   ; plus the carry from the fraction
+        mov     cx, ax                  ; pixels to move this frame
+.step:
+        cmp     cx, 0
+        je      .done
+        mov     dx, [bx+E_X]
+        cmp     byte [bx+E_DIR], 0
+        jl      .goingleft
+        inc     dx
+        mov     si, dx
+        add     si, 15                  ; probe the right edge
+        jmp     .probe
+.goingleft:
+        dec     dx
+        mov     si, dx                  ; probe the left edge
+.probe:
+        mov     ax, [bx+E_Y]
+        sub     ax, 8
+        push    si
+        push    ax
+        call    IsSolid
+        cmp     ax, 0
+        jne     .turn                   ; wall ahead
+        cmp     byte [bx+E_TYPE], T_KOOPA
+        jne     .move
+        cmp     byte [bx+E_STATE], S_WALK
+        jne     .move
+        push    si                      ; walking Koopa: floor ahead?
+        push    word [bx+E_Y]
+        call    IsSolid
+        cmp     ax, 0
+        je      .turn
+.move:
+        mov     [bx+E_X], dx
+        cmp     byte [bx+E_TYPE], T_MUSH
+        je      .next
+        cmp     byte [bx+E_STATE], S_WALK
+        jne     .next
+        push    bx
+        push    word MASK_WALKERS
+        call    FindOverlap
+        cmp     ax, 0
+        je      .next
+        neg     byte [bx+E_DIR]         ; bumped into another enemy: turn
+        mov     al, [bx+E_DIR]
+        cbw
+        add     [bx+E_X], ax            ; and step back out of it
+        jmp     .done
+.next:
+        dec     cx
+        jmp     .step
+.turn:
+        neg     byte [bx+E_DIR]
+.done:
+        popa
+        pop     bp
+        ret     2
+
+; ----------------------------------------------------------------------
+;  Name              : FindOverlap
+;  Purpose           : Finds another Goomba or Koopa matching a state
+;                      bitmask within 12 pixels of the given entity.
+;  Inputs            : [BP+6] = pointer to source entity record,
+;                      [BP+4] = state bitmask (MASK_WALKERS / MASK_KILLABLE).
+;  Outputs           : AX = pointer to overlapping enemy record, or 0.
+;  Registers Changed : AX (cleans 4 bytes from stack).
+; ----------------------------------------------------------------------
+FindOverlap:
+        push    bp
+        mov     bp, sp
+        push    bx
+        push    cx
+        push    dx
+        push    si
+        push    di
+        mov     si, enemies
+        mov     di, MAX_ENT
+.loop:
+        cmp     si, [bp+6]
+        je      .skip                   ; never itself
+        mov     al, [si+E_TYPE]
+        cmp     al, T_GOOMBA
+        je      .typeok
+        cmp     al, T_KOOPA
+        jne     .skip
+.typeok:
+        mov     cl, [si+E_STATE]
+        mov     dx, 1
+        shl     dx, cl                  ; bit for this state
+        test    dx, [bp+4]
+        jz      .skip
+        mov     bx, [bp+6]
+        mov     ax, [si+E_X]
+        sub     ax, [bx+E_X]
+        jge     .xpos
+        neg     ax
+.xpos:
+        cmp     ax, 12
+        jge     .skip
+        mov     ax, [si+E_Y]
+        sub     ax, [bx+E_Y]
+        jge     .ypos
+        neg     ax
+.ypos:
+        cmp     ax, 12
+        jge     .skip
+        mov     ax, si                  ; found one
+        jmp     .out
+.skip:
+        add     si, E_SIZE
+        dec     di
+        jnz     .loop
+        xor     ax, ax
+.out:
+        pop     di
+        pop     si
+        pop     dx
+        pop     cx
+        pop     bx
+        pop     bp
+        ret     4
+
+; ----------------------------------------------------------------------
+;  Name              : ShellKills
+;  Purpose           : Defeats all vulnerable enemies touched by a sliding
+;                      Koopa shell and awards +500 points per kill.
+;  Inputs            : [BP+4] = pointer to sliding shell record.
+;  Outputs           : Sets defeated enemies' E_TYPE = T_NONE and adds 500 pts.
+;  Registers Changed : None (cleans 2 bytes from stack).
+; ----------------------------------------------------------------------
+ShellKills:
+        push    bp
+        mov     bp, sp
+        push    ax
+        push    bx
+.again:
+        push    word [bp+4]
+        push    word MASK_KILLABLE
+        call    FindOverlap
+        cmp     ax, 0
+        je      .out
+        mov     bx, ax
+        mov     byte [bx+E_TYPE], T_NONE
+        push    word 500
+        call    AddScore
+        jmp     .again
+.out:
+        pop     bx
+        pop     ax
+        pop     bp
+        ret     2
+
+; ======================================================================
+;  Mario against enemies (step 5)
+; ======================================================================
+
+; ----------------------------------------------------------------------
+;  Name              : ResolveMario
+;  Purpose           : Tests Mario's hitbox against every active, non-
+;                      flattened entity record during ST_PLAY.
+;  Inputs            : [enemies] table, Mario state variables.
+;  Outputs           : Calls ResolveOne for each eligible entity.
+;  Registers Changed : None (PUSHA/POPA).
+; ----------------------------------------------------------------------
+ResolveMario:
+        pusha
+        mov     si, enemies
+        mov     cx, MAX_ENT
+.next:
+        cmp     byte [si+E_TYPE], T_NONE
+        je      .skip
+        cmp     byte [si+E_STATE], S_WAIT
+        je      .skip
+        cmp     byte [si+E_STATE], S_FLAT
+        je      .skip
+        push    si
+        call    ResolveOne
+.skip:
+        add     si, E_SIZE
+        dec     cx
+        jnz     .next
+        popa
+        ret
+
+; ----------------------------------------------------------------------
+;  Name              : ResolveOne
+;  Purpose           : Resolves Mario's collision with one entity: stomp,
+;                      damage to Mario, shell kick (+400), or mushroom (+1000).
+;  Inputs            : [BP+4] = pointer to 16-byte entity record.
+;  Outputs           : Updates entity state, Mario health/velocity, and score.
+;  Registers Changed : None (cleans 2 bytes from stack).
+; ----------------------------------------------------------------------
+ResolveOne:
+        push    bp
+        mov     bp, sp
+        pusha
+        mov     bx, [bp+4]
+        cmp     word [game_state], ST_PLAY
+        je      .continue               ; process enemy only while playing
+        jmp     .done                   ; Mario already dying
+.continue:
+        call    MarioHeight
+        mov     si, ax
+        mov     dx, [mario_y]
+        sub     dx, si                  ; top of Mario
+        mov     ax, [mario_x]
+        add     ax, 2
+        push    ax                      ; Mario box: x+2, top, 12, height
+        push    dx
+        push    word 12
+        push    si
+        mov     ax, [bx+E_X]
+        add     ax, 2
+        push    ax                      ; enemy box: x+2, y-16, 12, 16
+        mov     ax, [bx+E_Y]
+        sub     ax, 16
+        push    ax
+        push    word 12
+        push    word 16
+        call    RectOverlap
+        cmp     ax, 0
+        je      .done
+        cmp     byte [bx+E_TYPE], T_MUSH
+        je      .mushroom
+        cmp     byte [bx+E_STATE], S_SHELL
+        je      .shell
+        cmp     byte [bx+E_STATE], S_SLIDE
+        jne     .walker
+        cmp     byte [bx+E_GRACE], 0
+        jne     .done                   ; a freshly kicked shell ignores Mario
+.walker:
+        cmp     word [mario_vy], 0
+        jle     .hurt                   ; not moving down: no stomp
+        mov     ax, [bx+E_Y]
+        sub     ax, 8                   ; middle of the enemy
+        cmp     [mario_prev_y], ax
+        jg      .hurt                   ; feet were not above the upper half
+        push    bx
+        call    StompEnemy
+        jmp     .done
+.hurt:
+        call    HurtMario
+        jmp     .done
+.shell:
+        cmp     byte [bx+E_GRACE], 0
+        jne     .done
+        push    word 400                ; kick a stationary shell
+        call    AddScore
+        mov     byte [bx+E_STATE], S_SLIDE
+        mov     byte [bx+E_GRACE], KICK_GRACE
+        mov     byte [bx+E_DIR], 1      ; slide away from Mario
+        mov     ax, [mario_x]
+        mov     dx, [bx+E_X]
+        cmp     ax, dx
+        jl      .done
+        mov     byte [bx+E_DIR], 0FFh
+        jmp     .done
+.mushroom:
+        push    word 1000
+        call    AddScore
+        cmp     byte [hp], 2
+        jae     .gone                   ; already Super: points only
+        push    word 2
+        call    SetHealth               ; feet stay where they are
+.gone:
+        mov     byte [bx+E_TYPE], T_NONE
+.done:
+        popa
+        pop     bp
+        ret     2
+
+; ----------------------------------------------------------------------
+;  Name              : StompEnemy
+;  Purpose           : Awards stomp-chain points, bounces Mario upward,
+;                      and flattens a Goomba or shells a Koopa.
+;  Inputs            : [BP+4] = pointer to stomped enemy record.
+;  Outputs           : Updates [mario_vy], [stomp_chain], and enemy state.
+;  Registers Changed : None (cleans 2 bytes from stack).
+; ----------------------------------------------------------------------
+StompEnemy:
+        push    bp
+        mov     bp, sp
+        pusha
+        mov     bx, [bp+4]
+        call    AddChainPoints
+        mov     word [mario_vy], STOMP_BOUNCE
+        cmp     byte [keys+KEY_SPACE], 0
+        je      .bounce
+        mov     word [mario_vy], STOMP_BOUNCE_HI
+.bounce:
+        mov     byte [jump_active], 0
+        mov     byte [on_ground], 0
+        cmp     byte [bx+E_TYPE], T_GOOMBA
+        jne     .koopa
+        mov     byte [bx+E_STATE], S_FLAT
+        mov     byte [bx+E_TIMER], FLAT_FRAMES
+        jmp     .done
+.koopa:
+        mov     byte [bx+E_STATE], S_SHELL
+        mov     byte [bx+E_GRACE], KICK_GRACE
+.done:
+        popa
+        pop     bp
+        ret     2
+
+; ----------------------------------------------------------------------
+;  Name              : AddChainPoints
+;  Purpose           : Awards escalating stomp-chain points (100..8000)
+;                      and grants a 1-UP on the 11th consecutive stomp.
+;  Inputs            : [stomp_chain], [chain_pts].
+;  Outputs           : Updates score or [lives], and increments [stomp_chain].
+;  Registers Changed : None.
+; ----------------------------------------------------------------------
+AddChainPoints:
+        push    ax
+        push    bx
+        mov     bx, [stomp_chain]
+        cmp     bx, 10
+        jae     .oneup
+        shl     bx, 1
+        push    word [chain_pts+bx]
+        call    AddScore
+        inc     word [stomp_chain]
+        jmp     .out
+.oneup:
+        call    GiveLife
+.out:
+        pop     bx
+        pop     ax
+        ret
+
+; ----------------------------------------------------------------------
+;  Name              : HurtMario
+;  Purpose           : Applies enemy damage if [invuln] == 0: shrinks Super
+;                      Mario to Small with 2-s blink, or kills Small Mario.
+;  Inputs            : [invuln], [hp].
+;  Outputs           : Sets HP = 1 and [invuln] = 54, or calls StartDying(0).
+;  Registers Changed : None.
+; ----------------------------------------------------------------------
+HurtMario:
+        push    ax
+        cmp     word [invuln], 0
+        jne     .out
+        cmp     byte [hp], 2
+        jb      .die
+        push    word 1
+        call    SetHealth
+        mov     word [invuln], INVULN_FRAMES
+        jmp     .out
+.die:
+        push    word 0
+        call    StartDying
+.out:
+        pop     ax
+        ret
