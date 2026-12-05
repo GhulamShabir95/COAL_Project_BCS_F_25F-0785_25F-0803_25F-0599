@@ -2374,3 +2374,1552 @@ HurtMario:
 .out:
         pop     ax
         ret
+
+; ----------------------------------------------------------------------
+;  Name              : StartDying
+;  Purpose           : Transitions to ST_DYING, starts death timer, and
+;                      applies a 48-px hop unless falling into a pit.
+;  Inputs            : [BP+4] = death kind (0 = enemy/timeout hop, 1 = pit).
+;  Outputs           : Sets [game_state] = ST_DYING, [dying_timer] = 40,
+;                      [mario_vx] = 0, and [mario_vy].
+;  Registers Changed : None (cleans 2 bytes from stack).
+; ----------------------------------------------------------------------
+StartDying:
+        push    bp
+        mov     bp, sp
+        push    ax
+        mov     word [game_state], ST_DYING
+        mov     word [dying_timer], DEATH_FRAMES
+        mov     word [mario_vx], 0
+        mov     word [mario_vy], 0
+        cmp     word [bp+4], 0
+        jne     .pit
+        mov     word [mario_vy], DEATH_HOP
+.pit:
+        mov     word [invuln], 0
+        pop     ax
+        pop     bp
+        ret     2
+
+; ----------------------------------------------------------------------
+;  Name              : UpdateClock
+;  Purpose           : Decrements [time_left] once per second (273 tenths
+;                      of a tick) and ticks down [invuln] blink timer.
+;  Inputs            : [tick_elapsed], [clock_acc], [time_left], [invuln].
+;  Outputs           : Updates [clock_acc], [time_left], and [invuln].
+;  Registers Changed : None.
+; ----------------------------------------------------------------------
+UpdateClock:
+        push    ax
+        push    dx
+        mov     ax, [tick_elapsed]
+        cmp     ax, 4
+        jbe     .ok
+        mov     ax, 4
+.ok:
+        mov     dx, 10
+        mul     dx
+        add     [clock_acc], ax
+        cmp     word [clock_acc], 273
+        jb      .inv
+        sub     word [clock_acc], 273
+        dec     word [time_left]
+.inv:
+        cmp     word [invuln], 0
+        je      .out
+        dec     word [invuln]
+.out:
+        pop     dx
+        pop     ax
+        ret
+
+; ----------------------------------------------------------------------
+;  Name              : CheckEnd
+;  Purpose           : Step 7 of gameplay frame; checks pit death (top >= 192),
+;                      timer expiration (time_left <= 0), or flagpole hit.
+;  Inputs            : [mario_y], [form], [time_left], [flag_hit].
+;  Outputs           : Calls StartDying or StartWin if triggered.
+;  Registers Changed : None (PUSHA/POPA).
+; ----------------------------------------------------------------------
+CheckEnd:
+        pusha
+        call    MarioHeight
+        mov     bx, [mario_y]
+        sub     bx, ax                  ; top of Mario
+        cmp     bx, 192                 ; below the bottom of the map
+        jl      .time
+        push    word 1
+        call    StartDying
+        jmp     .out
+.time:
+        cmp     word [time_left], 0
+        jg      .flag
+        push    word 0
+        call    StartDying
+        jmp     .out
+.flag:
+        cmp     byte [flag_hit], 0
+        je      .out
+        call    StartWin
+.out:
+        popa
+        ret
+
+; ----------------------------------------------------------------------
+;  Name              : StartWin
+;  Purpose           : Transitions to ST_WIN, awards flagpole height-zone
+;                      points (100..5000), snaps Mario to the pole, and
+;                      saves remaining clock time.
+;  Inputs            : [mario_y], [flag_col], [time_left].
+;  Outputs           : Sets [game_state] = ST_WIN, updates score, snaps
+;                      [mario_x], and stores [time_saved].
+;  Registers Changed : None (PUSHA/POPA).
+; ----------------------------------------------------------------------
+StartWin:
+        pusha
+        mov     word [game_state], ST_WIN
+        mov     ax, [mario_y]
+        dec     ax
+        shr     ax, 4                   ; map row of Mario's feet
+        mov     bx, 5000
+        cmp     ax, 3
+        jbe     .award
+        mov     bx, 2000
+        cmp     ax, 4
+        je      .award
+        mov     bx, 800
+        cmp     ax, 5
+        je      .award
+        mov     bx, 400
+        cmp     ax, 7
+        jbe     .award
+        mov     bx, 100
+.award:
+        push    bx
+        call    AddScore
+        mov     ax, [flag_col]
+        shl     ax, 4
+        mov     [mario_x], ax
+        mov     word [mario_vx], 0
+        mov     word [mario_vy], 0
+        mov     byte [on_ground], 0
+        mov     word [win_timer], 0
+        mov     byte [win_phase], 0
+        mov     ax, [time_left]
+        mov     [time_saved], ax
+        call    FlushHits
+        popa
+        ret
+
+; ----------------------------------------------------------------------
+;  Name              : UpdateCamera
+;  Purpose           : Advances [camera_x] forward when Mario passes screen
+;                      midpoint X = 160, clamps to [0, 640], prevents
+;                      backward scrolling, and blocks Mario at left edge.
+;  Inputs            : [mario_x], [camera_x].
+;  Outputs           : Updates [camera_x] and clamps [mario_x].
+;  Registers Changed : None.
+; ----------------------------------------------------------------------
+UpdateCamera:
+        push    ax
+        mov     ax, [mario_x]
+        cmp     ax, 944                 ; right end of the level
+        jle     .rightok
+        mov     ax, 944
+        mov     [mario_x], ax
+        mov     word [mario_vx], 0
+.rightok:
+        sub     ax, [camera_x]          ; screen x
+        cmp     ax, 160
+        jle     .leftwall
+        mov     ax, [mario_x]
+        sub     ax, 160                 ; camera that keeps Mario at 160
+        cmp     ax, MAX_CAM
+        jle     .limited
+        mov     ax, MAX_CAM
+.limited:
+        cmp     ax, [camera_x]
+        jle     .leftwall               ; never decrease
+        mov     [camera_x], ax
+.leftwall:
+        mov     ax, [mario_x]
+        cmp     ax, [camera_x]
+        jge     .out
+        mov     ax, [camera_x]
+        mov     [mario_x], ax           ; invisible wall on the left edge
+        mov     word [mario_vx], 0
+        mov     byte [mario_xf], 0
+.out:
+        pop     ax
+        ret
+
+; ----------------------------------------------------------------------
+;  Name              : DebugKeys
+;  Purpose           : Handles documented live-demo debug hotkeys:
+;                      F1 (time = 5), F2 (coins = 99), F3 (Super Mario).
+;  Inputs            : [keyhit+KEY_F1..KEY_F3].
+;  Outputs           : Updates [time_left], [coins], or [hp]/[form].
+;  Registers Changed : None.
+; ----------------------------------------------------------------------
+DebugKeys:
+        push    ax
+        push    word KEY_F1
+        call    ConsumeKey
+        cmp     al, 0
+        je      .f2
+        mov     word [time_left], 5
+.f2:
+        push    word KEY_F2
+        call    ConsumeKey
+        cmp     al, 0
+        je      .f3
+        mov     word [coins], 99
+.f3:
+        push    word KEY_F3
+        call    ConsumeKey
+        cmp     al, 0
+        je      .out
+        push    word 2
+        call    SetHealth
+.out:
+        pop     ax
+        ret
+
+; ======================================================================
+;  Reset routines (Module 15)
+; ======================================================================
+
+; ----------------------------------------------------------------------
+;  Name              : ResetLevel
+;  Purpose           : Restores [map_work] from [map_orig], resets [enemies]
+;                      from [enemy_init], and resets hero position, HP,
+;                      camera, and 300-s clock (preserving score/coins/lives).
+;  Inputs            : [map_orig], [enemy_init].
+;  Outputs           : Re-initializes level map, entities, hero, and clock.
+;  Registers Changed : None (PUSHA/POPA, ES preserved).
+; ----------------------------------------------------------------------
+ResetLevel:
+        pusha
+        push    es
+        mov     ax, ds
+        mov     es, ax
+        cld
+        mov     si, map_orig            ; restore the map with one block move
+        mov     di, map_work
+        mov     cx, MAP_SIZE/2
+        rep     movsw
+        mov     si, enemy_init          ; and all enemy records
+        mov     di, enemies
+        mov     cx, (MAX_ENT*E_SIZE)/2
+        rep     movsw
+        mov     word [mario_x], 32
+        mov     byte [mario_xf], 0
+        mov     word [mario_y], 160
+        mov     byte [mario_yf], 0
+        mov     word [mario_vx], 0
+        mov     word [mario_vy], 0
+        mov     word [mario_prev_y], 160
+        mov     byte [on_ground], 1
+        mov     byte [facing], 0
+        mov     byte [jump_prev], 0
+        mov     byte [jump_active], 0
+        mov     byte [hp], 1
+        mov     byte [form], 0
+        mov     word [invuln], 0
+        mov     word [stomp_chain], 0
+        mov     byte [flag_hit], 0
+        mov     byte [mario_hidden], 0
+        mov     word [camera_x], 0
+        mov     word [time_left], 300
+        mov     word [clock_acc], 0
+        mov     word [frame_cnt], 0
+        pop     es
+        popa
+        ret
+
+; ----------------------------------------------------------------------
+;  Name              : NewGame
+;  Purpose           : Starts a brand-new game by zeroing score and coins,
+;                      setting lives = 3, resetting the level, and entering
+;                      ST_PLAY.
+;  Inputs            : None.
+;  Outputs           : Resets session stats, calls ResetLevel, sets ST_PLAY.
+;  Registers Changed : AX (via FlushHits).
+; ----------------------------------------------------------------------
+NewGame:
+        mov     word [score_lo], 0
+        mov     word [score_hi], 0
+        mov     word [coins], 0
+        mov     word [lives], 3
+        call    ResetLevel
+        mov     word [game_state], ST_PLAY
+        call    FlushHits
+        ret
+
+; ======================================================================
+;  Drawing the game world (step 9 of the frame)
+; ======================================================================
+
+; ----------------------------------------------------------------------
+;  Name              : DrawEntities
+;  Purpose           : Renders all active, on-screen Goombas, Koopas,
+;                      shells, and mushrooms into the off-screen buffer.
+;  Inputs            : [enemies], [camera_x], [frame_cnt].
+;  Outputs           : Blits visible entity sprites into [fb_seg].
+;  Registers Changed : None (PUSHA/POPA).
+; ----------------------------------------------------------------------
+DrawEntities:
+        pusha
+        mov     si, enemies
+        mov     cx, MAX_ENT
+.next:
+        cmp     byte [si+E_TYPE], T_NONE
+        je      .skip
+        cmp     byte [si+E_STATE], S_WAIT
+        je      .skip
+        mov     di, [si+E_X]
+        sub     di, [camera_x]          ; screen x = world x - camera x
+        cmp     di, -16
+        jle     .skip
+        cmp     di, SCREEN_W
+        jge     .skip
+        xor     dx, dx                  ; flags
+        mov     al, [si+E_TYPE]
+        cmp     al, T_GOOMBA
+        je      .goomba
+        cmp     al, T_MUSH
+        je      .mush
+        mov     bx, gfx_koopa           ; Koopa (art faces left)
+        cmp     byte [si+E_STATE], S_SHELL
+        jb      .koopadir
+        mov     bx, gfx_shell
+        jmp     .draw
+.koopadir:
+        cmp     byte [si+E_DIR], 0
+        jl      .draw
+        mov     dx, FLAG_MIRROR
+        jmp     .draw
+.goomba:
+        mov     bx, gfx_goomba_flat
+        cmp     byte [si+E_STATE], S_FLAT
+        je      .draw
+        mov     bx, gfx_goomba
+        test    word [frame_cnt], 4     ; mirror every few frames = walking
+        jz      .draw
+        mov     dx, FLAG_MIRROR
+        jmp     .draw
+.mush:
+        mov     bx, gfx_mushroom
+.draw:
+        mov     ax, [si+E_Y]
+        sub     ax, 16                  ; feet -> top of the sprite
+        push    di
+        push    ax
+        push    bx
+        push    dx
+        call    DrawSprite
+.skip:
+        add     si, E_SIZE
+        dec     cx
+        jnz     .next
+        popa
+        ret
+
+; ----------------------------------------------------------------------
+;  Name              : DrawMario
+;  Purpose           : Renders Small (16x16) or Super (16x32) Mario in his
+;                      current pose, mirrored when facing left and blinking
+;                      on alternate frames while [invuln] > 0.
+;  Inputs            : [mario_x], [mario_y], [camera_x], [form], [facing],
+;                      [on_ground], [mario_vx], [invuln], [mario_hidden].
+;  Outputs           : Draws Mario sprite(s) into [fb_seg].
+;  Registers Changed : None (PUSHA/POPA).
+; ----------------------------------------------------------------------
+DrawMario:
+        pusha
+        cmp     byte [mario_hidden], 0
+        je      .chk_invuln             ; not hidden -> check invulnerability
+        jmp     .done
+.chk_invuln:
+        cmp     word [invuln], 0
+        je      .visible
+        test    word [invuln], 2        ; draw only on alternate frames
+        jz      .visible
+        jmp     .done
+.visible:
+        xor     dx, dx
+        cmp     byte [facing], 0
+        je      .noflip
+        mov     dx, FLAG_MIRROR
+.noflip:
+        xor     bx, bx                  ; pose 0 = stand
+        cmp     word [game_state], ST_DYING
+        je      .jump
+        cmp     byte [on_ground], 0
+        je      .jump
+        cmp     word [mario_vx], 0
+        je      .pose
+        test    word [frame_cnt], 4     ; alternate stand / run while moving
+        jz      .pose
+        mov     bx, 2                   ; pose 1 = run
+        jmp     .pose
+.jump:
+        mov     bx, 4                   ; pose 2 = jump
+.pose:
+        mov     si, [mario_x]
+        sub     si, [camera_x]
+        mov     di, [mario_y]
+        cmp     byte [form], 1
+        je      .super
+        sub     di, 16                  ; small: one 16x16 sprite
+        push    si
+        push    di
+        push    word [small_pose+bx]
+        push    dx
+        call    DrawSprite
+        jmp     .done
+.super:
+        sub     di, 32                  ; super: head part + body part
+        push    si
+        push    di
+        push    word gfx_super_top
+        push    dx
+        call    DrawSprite
+        add     di, 16
+        push    si
+        push    di
+        push    word [super_pose+bx]
+        push    dx
+        call    DrawSprite
+.done:
+        popa
+        ret
+
+; ----------------------------------------------------------------------
+;  Name              : DrawHUD
+;  Purpose           : Renders the top 16-pixel black HUD strip displaying
+;                      SCORE, COINS, WORLD 1-1, TIME, LIVES, and 2 hearts.
+;  Inputs            : [score_lo], [score_hi], [coins], [time_left],
+;                      [lives], [hp].
+;  Outputs           : Draws all HUD labels, numbers, and heart icons.
+;  Registers Changed : None (PUSHA/POPA).
+; ----------------------------------------------------------------------
+DrawHUD:
+        pusha
+        FILLRECT 0, 0, SCREEN_W, 16, 0
+        PRINT   4,   0, s_score,  14, 1
+        PRINT   68,  0, s_coins,  14, 1
+        PRINT   124, 0, s_world,  14, 1
+        PRINT   180, 0, s_time,   14, 1
+        PRINT   228, 0, s_lives,  14, 1
+        PRINT   272, 0, s_health, 14, 1
+        NUMBER  [score_lo], [score_hi], 6, numbuf
+        PRINT   4, 8, numbuf, 15, 1
+        mov     byte [numbuf], 'x'
+        NUMBER  [coins], 0, 2, numbuf+1
+        PRINT   68, 8, numbuf, 15, 1
+        PRINT   124, 8, s_worldval, 15, 1
+        NUMBER  [time_left], 0, 3, numbuf
+        PRINT   180, 8, numbuf, 15, 1
+        mov     byte [numbuf], 'x'
+        NUMBER  [lives], 0, 2, numbuf+1
+        PRINT   228, 8, numbuf, 15, 1
+        mov     ax, 8                   ; hearts: filled red / empty grey
+        cmp     byte [hp], 1
+        jb      .h1
+        mov     ax, 12
+.h1:
+        push    word 276
+        push    word 8
+        push    word 3                  ; heart shape of the BIOS font
+        push    ax
+        push    word 1
+        call    DrawChar
+        mov     ax, 8
+        cmp     byte [hp], 2
+        jb      .h2
+        mov     ax, 12
+.h2:
+        push    word 290
+        push    word 8
+        push    word 3
+        push    ax
+        push    word 1
+        call    DrawChar
+        popa
+        ret
+
+; ----------------------------------------------------------------------
+;  Name              : DrawGameFrame
+;  Purpose           : Step 9 of gameplay frame; renders sky clear, map,
+;                      entities, Mario, top HUD bar, and bottom border bar.
+;  Inputs            : All active world, entity, and player state variables.
+;  Outputs           : Composes complete 320x200 frame in [fb_seg].
+;  Registers Changed : None (PUSHA/POPA).
+; ----------------------------------------------------------------------
+DrawGameFrame:
+        pusha
+        call    ClearFrame
+        call    DrawMap
+        call    DrawEntities
+        call    DrawMario
+        call    DrawHUD
+        FILLRECT 0, 192, SCREEN_W, 8, 0
+        popa
+        ret
+
+; ======================================================================
+;  MODULE 14 : screens
+; ======================================================================
+
+; ----------------------------------------------------------------------
+;  Name              : DrawTitle
+;  Purpose           : Renders the Title Screen with brick border, ground,
+;                      Mario/Goomba art, title banner, menu box, and credits.
+;  Inputs            : [menu_sel].
+;  Outputs           : Draws complete title screen into [fb_seg].
+;  Registers Changed : None (PUSHA/POPA).
+; ----------------------------------------------------------------------
+DrawTitle:
+        pusha
+        call    ClearFrame
+        xor     bx, bx
+.hor:
+        mov     ax, bx
+        shl     ax, 4
+        push    word TILE_BRICK
+        push    ax
+        push    word 0
+        call    DrawTile
+        push    word TILE_BRICK
+        push    ax
+        push    word 176
+        call    DrawTile
+        inc     bx
+        cmp     bx, 20
+        jb      .hor
+        mov     bx, 1
+.ver:
+        mov     ax, bx
+        shl     ax, 4
+        push    word TILE_BRICK
+        push    word 0
+        push    ax
+        call    DrawTile
+        push    word TILE_BRICK
+        push    word 304
+        push    ax
+        call    DrawTile
+        inc     bx
+        cmp     bx, 11
+        jb      .ver
+        mov     bx, 1
+.ground:
+        mov     ax, bx
+        shl     ax, 4
+        push    word TILE_GROUND
+        push    ax
+        push    word 160
+        call    DrawTile
+        inc     bx
+        cmp     bx, 19
+        jb      .ground
+        push    word 24
+        push    word 144
+        push    word gfx_mario_stand
+        push    word 0
+        call    DrawSprite
+        push    word 272
+        push    word 144
+        push    word gfx_goomba
+        push    word 0
+        call    DrawSprite
+        PRINTC  28, s_title1, 12, 3
+        PRINTC  62, s_title2, 15, 2
+        BOX     104, 88, 112, 52, 15, 0
+        mov     ax, 14                  ; highlighted line is yellow
+        mov     dx, 15
+        mov     cx, 98                  ; y of the arrow
+        cmp     byte [menu_sel], 0
+        je      .colours
+        mov     ax, 15
+        mov     dx, 14
+        mov     cx, 118
+.colours:
+        push    word 132
+        push    word 98
+        push    word s_start
+        push    ax
+        push    word 1
+        call    DrawText
+        push    word 132
+        push    word 118
+        push    word s_exit
+        push    dx
+        push    word 1
+        call    DrawText
+        push    word 116
+        push    cx
+        push    word '>'
+        push    word 14
+        push    word 1
+        call    DrawChar
+        PRINTC  164, s_team, 15, 1
+        popa
+        ret
+
+; ----------------------------------------------------------------------
+;  Name              : DrawPauseOverlay
+;  Purpose           : Draws the centered PAUSED dialog box on top of the
+;                      frozen gameplay frame.
+;  Inputs            : None.
+;  Outputs           : Renders pause box and resume instructions in [fb_seg].
+;  Registers Changed : None (PUSHA/POPA).
+; ----------------------------------------------------------------------
+DrawPauseOverlay:
+        pusha
+        BOX     80, 60, 160, 56, 15, 0
+        PRINTC  68, s_paused, 14, 2
+        PRINTC  94, s_resume, 15, 1
+        popa
+        ret
+
+; ----------------------------------------------------------------------
+;  Name              : DrawLifeLost
+;  Purpose           : Renders the black WORLD 1-1 life-lost screen with
+;                      Mario's sprite and remaining life count.
+;  Inputs            : [lives].
+;  Outputs           : Draws life-lost screen into [fb_seg].
+;  Registers Changed : None (PUSHA/POPA).
+; ----------------------------------------------------------------------
+DrawLifeLost:
+        pusha
+        FILLRECT 0, 0, SCREEN_W, SCREEN_H, 0
+        PRINTC  36, s_worldbig, 15, 3
+        push    word 96
+        push    word 98
+        push    word gfx_mario_stand
+        push    word 0
+        call    DrawSprite
+        mov     byte [numbuf], 'x'
+        mov     byte [numbuf+1], ' '
+        NUMBER  [lives], 0, 1, numbuf+2
+        PRINT   140, 96, numbuf, 15, 3
+        PRINTC  150, s_liveslft, 14, 2
+        popa
+        ret
+
+; ----------------------------------------------------------------------
+;  Name              : DrawGameOver
+;  Purpose           : Renders the red-bordered Game Over screen displaying
+;                      final score, coins, time left, and return prompt.
+;  Inputs            : [score_lo], [score_hi], [coins], [time_left].
+;  Outputs           : Draws Game Over screen into [fb_seg].
+;  Registers Changed : None (PUSHA/POPA).
+; ----------------------------------------------------------------------
+DrawGameOver:
+        pusha
+        FILLRECT 0, 0, SCREEN_W, SCREEN_H, 0
+        BOX     40, 30, 240, 140, 4, 0
+        PRINTC  58, s_gameover, 12, 3
+        PRINT   72, 104, s_final, 15, 1
+        NUMBER  [score_lo], [score_hi], 6, numbuf
+        PRINT   176, 104, numbuf, 15, 1
+        PRINT   72, 124, s_coinslab, 14, 1
+        NUMBER  [coins], 0, 2, numbuf
+        PRINT   128, 124, numbuf, 14, 1
+        PRINT   168, 124, s_timelab, 14, 1
+        NUMBER  [time_left], 0, 3, numbuf
+        PRINT   216, 124, numbuf, 14, 1
+        PRINTC  148, s_entertitle, 10, 1
+        popa
+        ret
+
+; ----------------------------------------------------------------------
+;  Name              : DrawComplete
+;  Purpose           : Renders the Level Complete summary box displaying
+;                      base score, coins, time left x 50 bonus, and final score.
+;  Inputs            : [score_before_lo/hi], [coins], [time_saved],
+;                      [bonus_val], [score_lo/hi].
+;  Outputs           : Draws Level Complete screen into [fb_seg].
+;  Registers Changed : None (PUSHA/POPA).
+; ----------------------------------------------------------------------
+DrawComplete:
+        pusha
+        FILLRECT 0, 0, SCREEN_W, SCREEN_H, 0
+        BOX     30, 20, 260, 160, 14, 1
+        PRINTC  34, s_lvlcomp, 14, 2
+        PRINT   56, 72, s_score2, 15, 1
+        NUMBER  [score_before_lo], [score_before_hi], 6, numbuf
+        PRINT   176, 72, numbuf, 15, 1
+        PRINT   56, 88, s_coins2, 15, 1
+        mov     byte [numbuf], 'x'
+        NUMBER  [coins], 0, 2, numbuf+1
+        PRINT   176, 88, numbuf, 15, 1
+        PRINT   56, 104, s_timeleft, 15, 1
+        NUMBER  [time_saved], 0, 3, numbuf
+        PRINT   176, 104, numbuf, 15, 1
+        PRINT   212, 104, s_x50, 15, 1
+        PRINT   56, 120, s_timebonus, 15, 1
+        mov     byte [numbuf], '+'
+        NUMBER  [bonus_val], 0, 5, numbuf+1
+        PRINT   176, 120, numbuf, 15, 1
+        PRINT   56, 136, s_finalscore, 14, 1
+        NUMBER  [score_lo], [score_hi], 6, numbuf
+        PRINT   176, 136, numbuf, 15, 1
+        PRINTC  158, s_cont, 10, 1
+        popa
+        ret
+
+; ======================================================================
+;  State handlers - one call = one frame  (jump table state_table)
+; ======================================================================
+
+; ----------------------------------------------------------------------
+;  Name              : StateNone
+;  Purpose           : No-op state handler entry for ST_EXIT in state_table.
+;  Inputs            : None.
+;  Outputs           : None.
+;  Registers Changed : None.
+; ----------------------------------------------------------------------
+StateNone:
+        ret
+
+; ----------------------------------------------------------------------
+;  Name              : StateTitle
+;  Purpose           : Updates Title Screen menu selection (Up/Down),
+;                      launches NewGame on Enter, exits on Esc, and renders.
+;  Inputs            : [keyhit], [menu_sel].
+;  Outputs           : Updates [menu_sel], [game_state], and screen buffer.
+;  Registers Changed : None (PUSHA/POPA).
+; ----------------------------------------------------------------------
+StateTitle:
+        pusha
+        push    word KEY_UP
+        call    ConsumeKey
+        cmp     al, 0
+        je      .noup
+        mov     byte [menu_sel], 0
+.noup:
+        push    word KEY_DOWN
+        call    ConsumeKey
+        cmp     al, 0
+        je      .nodown
+        mov     byte [menu_sel], 1
+.nodown:
+        push    word KEY_ESC
+        call    ConsumeKey
+        cmp     al, 0
+        jne     .exit
+        push    word KEY_ENTER
+        call    ConsumeKey
+        cmp     al, 0
+        je      .draw
+        cmp     byte [menu_sel], 0
+        jne     .exit
+        call    NewGame                 ; START GAME
+        jmp     .out
+.exit:
+        mov     word [game_state], ST_EXIT
+        jmp     .out
+.draw:
+        call    DrawTitle
+        call    FlipScreen
+.out:
+        popa
+        ret
+
+; ----------------------------------------------------------------------
+;  Name              : StatePlaying
+;  Purpose           : Executes the 10-step per-frame active gameplay loop
+;                      (Pause/Esc, debug keys, physics, enemies, collisions,
+;                      clock, end checks, camera, render, and flip).
+;  Inputs            : Active game state and input tables.
+;  Outputs           : Advances world simulation by one frame and flips screen.
+;  Registers Changed : None (PUSHA/POPA).
+; ----------------------------------------------------------------------
+StatePlaying:
+        pusha
+        push    word KEY_P
+        call    ConsumeKey
+        cmp     al, 0
+        je      .noP
+        mov     word [game_state], ST_PAUSE
+        call    DrawPauseOverlay        ; the last picture stays visible
+        call    FlipScreen
+        jmp     .out
+.noP:
+        push    word KEY_ESC
+        call    ConsumeKey
+        cmp     al, 0
+        je      .play
+        mov     word [game_state], ST_TITLE
+        call    FlushHits
+        jmp     .out
+.play:
+        call    DebugKeys
+        inc     word [frame_cnt]
+        call    UpdateMario             ; 3
+        call    UpdateEnemies           ; 4
+        call    MarioTouchTiles         ; 5 coins and flag pole
+        call    ResolveMario            ; 5 stomp, damage, kick, collect
+        call    UpdateClock             ; 6
+        call    CheckEnd                ; 7
+        call    UpdateCamera            ; 8
+        call    DrawGameFrame           ; 9
+        call    FlipScreen              ; 10
+.out:
+        popa
+        ret
+
+; ----------------------------------------------------------------------
+;  Name              : StatePaused
+;  Purpose           : Freezes gameplay while paused; resumes on P or
+;                      returns to the Title Screen on Esc.
+;  Inputs            : [keyhit+KEY_P], [keyhit+KEY_ESC].
+;  Outputs           : Updates [game_state] to ST_PLAY or ST_TITLE.
+;  Registers Changed : None (PUSHA/POPA).
+; ----------------------------------------------------------------------
+StatePaused:
+        pusha
+        push    word KEY_P
+        call    ConsumeKey
+        cmp     al, 0
+        je      .noP
+        mov     word [game_state], ST_PLAY
+        jmp     .out
+.noP:
+        push    word KEY_ESC
+        call    ConsumeKey
+        cmp     al, 0
+        je      .out
+        mov     word [game_state], ST_TITLE
+        call    FlushHits
+.out:
+        popa
+        ret
+
+; ----------------------------------------------------------------------
+;  Name              : StateDying
+;  Purpose           : Animates Mario's death fall without collisions until
+;                      [dying_timer] reaches 0, then decrements lives and
+;                      transitions to ST_LIFELOST or ST_GAMEOVER.
+;  Inputs            : [mario_vy], [dying_timer], [lives].
+;  Outputs           : Updates [mario_y], [lives], and [game_state].
+;  Registers Changed : None (PUSHA/POPA).
+; ----------------------------------------------------------------------
+StateDying:
+        pusha
+        mov     ax, [mario_vy]
+        add     ax, GRAVITY
+        cmp     ax, MAX_FALL
+        jle     .store
+        mov     ax, MAX_FALL
+.store:
+        mov     [mario_vy], ax
+        call    MarioStepY
+        call    DrawGameFrame
+        call    FlipScreen
+        dec     word [dying_timer]
+        jnz     .out
+        dec     word [lives]
+        cmp     word [lives], 0
+        je      .gameover
+        mov     word [game_state], ST_LIFELOST
+        mov     word [lifelost_timer], LIFELOST_FRAMES
+        jmp     .out
+.gameover:
+        mov     word [game_state], ST_GAMEOVER
+        call    FlushHits
+.out:
+        popa
+        ret
+
+; ----------------------------------------------------------------------
+;  Name              : StateLifeLost
+;  Purpose           : Displays the World 1-1 Lives Left screen for 2 s,
+;                      then resets the level and resumes ST_PLAY.
+;  Inputs            : [lifelost_timer].
+;  Outputs           : Renders life-lost screen; resets level when timer ends.
+;  Registers Changed : None (PUSHA/POPA).
+; ----------------------------------------------------------------------
+StateLifeLost:
+        pusha
+        call    DrawLifeLost
+        call    FlipScreen
+        dec     word [lifelost_timer]
+        jnz     .out
+        call    ResetLevel
+        mov     word [game_state], ST_PLAY
+        call    FlushHits
+.out:
+        popa
+        ret
+
+; ----------------------------------------------------------------------
+;  Name              : StateWin
+;  Purpose           : Animates Mario sliding down the flagpole to base Y,
+;                      entering the castle, adding time*50 bonus points,
+;                      and transitioning to ST_COMPLETE.
+;  Inputs            : [win_phase], [mario_y], [win_timer], [time_saved].
+;  Outputs           : Updates [mario_y], [mario_hidden], [bonus_val],
+;                      score, and [game_state].
+;  Registers Changed : None (PUSHA/POPA).
+; ----------------------------------------------------------------------
+StateWin:
+        pusha
+        cmp     byte [win_phase], 0
+        jne     .walk
+        add     word [mario_y], 2       ; slide down
+        cmp     word [mario_y], FLAG_BASE_Y
+        jl      .draw
+        mov     word [mario_y], FLAG_BASE_Y
+        mov     byte [win_phase], 1
+        mov     byte [mario_hidden], 1  ; walks into the castle
+        mov     word [win_timer], WIN_WALK_FRAMES
+        jmp     .draw
+.walk:
+        dec     word [win_timer]
+        jnz     .draw
+        mov     ax, [score_lo]
+        mov     [score_before_lo], ax
+        mov     ax, [score_hi]
+        mov     [score_before_hi], ax
+        mov     ax, [time_saved]
+        mov     dx, 50
+        mul     dx                      ; time left * 50
+        mov     [bonus_val], ax
+        push    ax
+        call    AddScore
+        mov     word [game_state], ST_COMPLETE
+        call    FlushHits
+.draw:
+        call    DrawGameFrame
+        call    FlipScreen
+        popa
+        ret
+
+; ----------------------------------------------------------------------
+;  Name              : StateComplete
+;  Purpose           : Renders the Level Complete summary screen and
+;                      returns to ST_TITLE when Enter is pressed.
+;  Inputs            : [keyhit+KEY_ENTER].
+;  Outputs           : Renders screen and updates [game_state] on Enter.
+;  Registers Changed : None (PUSHA/POPA).
+; ----------------------------------------------------------------------
+StateComplete:
+        pusha
+        call    DrawComplete
+        call    FlipScreen
+        push    word KEY_ENTER
+        call    ConsumeKey
+        cmp     al, 0
+        je      .out
+        mov     word [game_state], ST_TITLE
+        call    FlushHits
+.out:
+        popa
+        ret
+
+; ----------------------------------------------------------------------
+;  Name              : StateGameOver
+;  Purpose           : Renders the Game Over summary screen and returns
+;                      to ST_TITLE when Enter is pressed.
+;  Inputs            : [keyhit+KEY_ENTER].
+;  Outputs           : Renders screen and updates [game_state] on Enter.
+;  Registers Changed : None (PUSHA/POPA).
+; ----------------------------------------------------------------------
+StateGameOver:
+        pusha
+        call    DrawGameOver
+        call    FlipScreen
+        push    word KEY_ENTER
+        call    ConsumeKey
+        cmp     al, 0
+        je      .out
+        mov     word [game_state], ST_TITLE
+        call    FlushHits
+.out:
+        popa
+        ret
+
+; ======================================================================
+;  DATA
+; ======================================================================
+; ---- state jump table (index = state number) ----
+state_table     dw StateTitle, StatePlaying, StatePaused, StateDying
+                dw StateLifeLost, StateWin, StateComplete, StateGameOver
+                dw StateNone
+
+; ---- interrupt / timer data ----
+old_int09       dd 0
+old_int08       dd 0
+tick_count      dw 0
+last_tick       dw 0
+tick_elapsed    dw 0
+chain_phase     db 0
+e0_flag         db 0
+fb_seg          dw 0
+font_off        dw 0
+font_seg        dw 0
+keys            times 128 db 0          ; 1 = key is held
+keyhit          times 128 db 0          ; 1 = key was pressed, not yet used
+
+; ---- general game variables ----
+game_state      dw ST_TITLE
+menu_sel        db 0
+first_col       dw 0
+camera_x        dw 0
+score_lo        dw 0
+score_hi        dw 0
+coins           dw 0
+lives           dw 3
+time_left       dw 300
+clock_acc       dw 0
+frame_cnt       dw 0
+dying_timer     dw 0
+lifelost_timer  dw 0
+win_timer       dw 0
+win_phase       db 0
+time_saved      dw 0
+score_before_lo dw 0
+score_before_hi dw 0
+bonus_val       dw 0
+flag_hit        db 0
+flag_col        dw 0
+mario_hidden    db 0
+
+; ---- hero data (positions are whole pixels + 8-bit fraction) ----
+mario_x         dw 32                   ; world x of the left edge of the sprite
+mario_xf        db 0
+mario_y         dw 160                  ; world y of the feet (first pixel below)
+mario_yf        db 0
+mario_vx        dw 0                    ; 8.8 fixed point, signed
+mario_vy        dw 0
+mario_prev_y    dw 160
+on_ground       db 1
+facing          db 0                    ; 0 right, 1 left
+jump_prev       db 0
+jump_active     db 0
+hp              db 1                    ; health 1 or 2
+form            db 0                    ; 0 small, 1 super
+invuln          dw 0
+stomp_chain     dw 0
+
+; ---- text buffers ----
+glyph_buf       times 8 db 0
+numbuf          times 16 db 0
+
+; ---- tables ----
+chain_pts       dw 100, 200, 400, 500, 800, 1000, 2000, 4000, 5000, 8000
+small_pose      dw gfx_mario_stand, gfx_mario_run, gfx_mario_jump
+super_pose      dw gfx_super_stand_bot, gfx_super_run_bot, gfx_super_jump_bot
+tile_addr       dw gfx_ground, gfx_ground, gfx_brick, gfx_qblock, gfx_qblock
+                dw gfx_empty, gfx_pipe_tl, gfx_pipe_tr, gfx_pipe_bl
+                dw gfx_pipe_br, gfx_stair, gfx_coin, gfx_flag, gfx_dirt
+
+; palette: colour number, red, green, blue (0..63 each); 0FFh ends the list
+pal_table       db 32, 63, 46, 30       ; skin
+                db 33, 24, 40, 63       ; sky
+                db 34, 52, 22, 10       ; brick
+                db 35, 30, 14, 4        ; dark brown
+                db 36, 10, 44, 4        ; grass
+                db 37, 56, 44, 24       ; tan
+                db 38, 63, 44, 8        ; orange
+                db 0FFh, 0, 0, 0
+; characters used by the sprite art and the colour each one means
+pal_chars       db ".kwrRbnNsyogGptmB"
+pal_vals        db 0,16,15,12,4,1,6,35,32,14,38,36,2,10,37,8,34
+; characters used by the level text; position in the string = tile code
+tile_chars      db ".GBQMEabcdSCF"
+
+; ---- texts ----
+s_nomem         db "Not enough memory.", 13, 10, "$"
+s_title1        db "SUPER MARIO", 0
+s_title2        db "E N G I N E", 0
+s_start         db "START GAME", 0
+s_exit          db "EXIT", 0
+s_team          db "GHULAM SHABIR | M.KALEEM | AHMAD MUJTABA", 0
+s_score         db "SCORE", 0
+s_coins         db "COINS", 0
+s_world         db "WORLD", 0
+s_time          db "TIME", 0
+s_lives         db "LIVES", 0
+s_health        db "HEALTH", 0
+s_worldval      db "1-1", 0
+s_paused        db "P A U S E D", 0
+s_resume        db "Press P to resume", 0
+s_worldbig      db "WORLD 1-1", 0
+s_liveslft      db "LIVES LEFT", 0
+s_gameover      db "GAME OVER", 0
+s_final         db "Final Score:", 0
+s_coinslab      db "Coins:", 0
+s_timelab       db "Time:", 0
+s_entertitle    db "Press ENTER for the title", 0
+s_lvlcomp       db "LEVEL COMPLETE!", 0
+s_score2        db "SCORE", 0
+s_coins2        db "COINS", 0
+s_timeleft      db "TIME LEFT", 0
+s_x50           db " x 50", 0
+s_timebonus     db "TIME BONUS", 0
+s_finalscore    db "FINAL SCORE", 0
+s_cont          db "Press ENTER to continue", 0
+
+; ---- enemy table: 12 records of 16 bytes (type, state, x, y, acc, dir, timer, grace)
+%macro ENEMY 2                          ; type, tile column  (stands on the ground)
+        db      %1, S_WAIT
+        dw      %2*16, 160
+        db      0, 0FFh, 0, 0           ; acc, direction left, timer, grace
+        times 6 db 0
+%endmacro
+%macro NOENEMY 0
+        times 16 db 0
+%endmacro
+enemy_init:
+        ENEMY   T_GOOMBA, 11
+        ENEMY   T_GOOMBA, 15
+        ENEMY   T_GOOMBA, 18
+        ENEMY   T_KOOPA, 27
+        ENEMY   T_GOOMBA, 36
+        ENEMY   T_KOOPA, 46
+        NOENEMY                         ; free slots for mushrooms
+        NOENEMY
+        NOENEMY
+        NOENEMY
+        NOENEMY
+        NOENEMY
+enemies         times MAX_ENT*E_SIZE db 0
+
+; ---- level maps ----
+map_orig        times MAP_SIZE db 0     ; never changed after start-up
+map_work        times MAP_SIZE db 0     ; changed by blocks and coins
+
+; ---- level design as text (60 columns x 12 rows) ----
+; . sky   G ground   B brick   Q ?-coin   M ?-mushroom   E empty block
+; a b pipe top-left/right   c d pipe body-left/right   S stair   C coin   F flag
+level_text:
+        db "............................................................"        ; row 0
+        db "............................................................"        ; row 1
+        db "........................................................F..."        ; row 2
+        db "........................................................F..."        ; row 3
+        db "........................................................F..."        ; row 4
+        db "........................................................F..."        ; row 5
+        db "........M...BQBQB...........Q....BBMBB.......CC.....S...F..."        ; row 6
+        db "........................CC....ab.........CCC.......SS...F..."        ; row 7
+        db "....CCC.............ab........cd..................SSS...F..."        ; row 8
+        db "....................cd........cd.................SSSS...S..."        ; row 9
+        db "GGGGGGGGGGGGGGGGGGGGGGGG..GGGGGGGGGGGGGGG...GGGGGGGGGGGGGGGG"        ; row 10
+        db "GGGGGGGGGGGGGGGGGGGGGGGG..GGGGGGGGGGGGGGG...GGGGGGGGGGGGGGGG"        ; row 11
+
+; ---- sprite art as text, 16 x 16 characters each (see pal_chars) ----
+gfx_start:
+gfx_ground:
+        db "pppppppppppppppp"
+        db "gggggggggggggggg"
+        db "gggggggggggggggg"
+        db "GGGGGGGGGGGGGGGG"
+        db "nnnnnnnnnnnnnnnn"
+        db "nnnNnnnnnnnnNnnn"
+        db "nnnnnnnnnnnnnnnn"
+        db "nnnnnnNnnnnnnnnn"
+        db "nnnnnnnnnnnnnnnn"
+        db "nnNnnnnnnnnnnnNn"
+        db "nnnnnnnnnnnnnnnn"
+        db "nnnnnnnnnNnnnnnn"
+        db "nnnnnnnnnnnnnnnn"
+        db "nnnNnnnnnnnnnnnn"
+        db "nnnnnnnnnnnnNnnn"
+        db "nnnnnnnnnnnnnnnn"
+gfx_brick:
+        db "mmmmmmmmmmmmmmmm"
+        db "BBBBBBBmBBBBBBBB"
+        db "BBBBBBBmBBBBBBBB"
+        db "BBBBBBBmBBBBBBBB"
+        db "mmmmmmmmmmmmmmmm"
+        db "BBBmBBBBBBBmBBBB"
+        db "BBBmBBBBBBBmBBBB"
+        db "BBBmBBBBBBBmBBBB"
+        db "mmmmmmmmmmmmmmmm"
+        db "BBBBBBBmBBBBBBBB"
+        db "BBBBBBBmBBBBBBBB"
+        db "BBBBBBBmBBBBBBBB"
+        db "mmmmmmmmmmmmmmmm"
+        db "BBBmBBBBBBBmBBBB"
+        db "BBBmBBBBBBBmBBBB"
+        db "BBBmBBBBBBBmBBBB"
+gfx_qblock:
+        db "NNNNNNNNNNNNNNNN"
+        db "NooooooooooooooN"
+        db "NoooooyyyyyoooNN"
+        db "NooooyyoooyyooNN"
+        db "NooooyyoooyyooNN"
+        db "NoooooooooyyooNN"
+        db "NooooooooyyoooNN"
+        db "NoooooooyyooooNN"
+        db "NoooooooyyooooNN"
+        db "NoooooooooooooNN"
+        db "NoooooooyyooooNN"
+        db "NoooooooyyooooNN"
+        db "NooooooooooooooN"
+        db "NooooooooooooooN"
+        db "NooooooooooooooN"
+        db "NNNNNNNNNNNNNNNN"
+gfx_empty:
+        db "NNNNNNNNNNNNNNNN"
+        db "NnnnnnnnnnnnnnnN"
+        db "NnNnnnnnnnnnnNnN"
+        db "NnnnnnnnnnnnnnnN"
+        db "NnnnnnnnnnnnnnnN"
+        db "NnnnnnnnnnnnnnnN"
+        db "NnnnnnnnnnnnnnnN"
+        db "NnnnnnnnnnnnnnnN"
+        db "NnnnnnnnnnnnnnnN"
+        db "NnnnnnnnnnnnnnnN"
+        db "NnnnnnnnnnnnnnnN"
+        db "NnnnnnnnnnnnnnnN"
+        db "NnnnnnnnnnnnnnnN"
+        db "NnNnnnnnnnnnnNnN"
+        db "NnnnnnnnnnnnnnnN"
+        db "NNNNNNNNNNNNNNNN"
+gfx_pipe_tl:
+        db "kkkkkkkkkkkkkkkk"
+        db "kppppppGGGGGGGGG"
+        db "kpppppppGGGGGGGG"
+        db "kppgggggGGGGGGGG"
+        db "kppgggggGGGGGGGG"
+        db "kppgggggGGGGGGGG"
+        db "kppgggggGGGGGGGG"
+        db "kkkkkkkkkkkkkkkk"
+        db ".kppgggggGGGGGGG"
+        db ".kppgggggGGGGGGG"
+        db ".kppgggggGGGGGGG"
+        db ".kppgggggGGGGGGG"
+        db ".kppgggggGGGGGGG"
+        db ".kppgggggGGGGGGG"
+        db ".kppgggggGGGGGGG"
+        db ".kppgggggGGGGGGG"
+gfx_pipe_tr:
+        db "kkkkkkkkkkkkkkkk"
+        db "GGGGGGGGGGGGGGGk"
+        db "GGGGGGGGGGGGGGGk"
+        db "GGGGGGGGGGGGGGGk"
+        db "GGGGGGGGGGGGGGGk"
+        db "GGGGGGGGGGGGGGGk"
+        db "GGGGGGGGGGGGGGGk"
+        db "kkkkkkkkkkkkkkkk"
+        db "GGGGGGGGGGGGGGk."
+        db "GGGGGGGGGGGGGGk."
+        db "GGGGGGGGGGGGGGk."
+        db "GGGGGGGGGGGGGGk."
+        db "GGGGGGGGGGGGGGk."
+        db "GGGGGGGGGGGGGGk."
+        db "GGGGGGGGGGGGGGk."
+        db "GGGGGGGGGGGGGGk."
+gfx_pipe_bl:
+        db ".kppgggggGGGGGGG"
+        db ".kppgggggGGGGGGG"
+        db ".kppgggggGGGGGGG"
+        db ".kppgggggGGGGGGG"
+        db ".kppgggggGGGGGGG"
+        db ".kppgggggGGGGGGG"
+        db ".kppgggggGGGGGGG"
+        db ".kppgggggGGGGGGG"
+        db ".kppgggggGGGGGGG"
+        db ".kppgggggGGGGGGG"
+        db ".kppgggggGGGGGGG"
+        db ".kppgggggGGGGGGG"
+        db ".kppgggggGGGGGGG"
+        db ".kppgggggGGGGGGG"
+        db ".kppgggggGGGGGGG"
+        db ".kppgggggGGGGGGG"
+gfx_pipe_br:
+        db "GGGGGGGGGGGGGGk."
+        db "GGGGGGGGGGGGGGk."
+        db "GGGGGGGGGGGGGGk."
+        db "GGGGGGGGGGGGGGk."
+        db "GGGGGGGGGGGGGGk."
+        db "GGGGGGGGGGGGGGk."
+        db "GGGGGGGGGGGGGGk."
+        db "GGGGGGGGGGGGGGk."
+        db "GGGGGGGGGGGGGGk."
+        db "GGGGGGGGGGGGGGk."
+        db "GGGGGGGGGGGGGGk."
+        db "GGGGGGGGGGGGGGk."
+        db "GGGGGGGGGGGGGGk."
+        db "GGGGGGGGGGGGGGk."
+        db "GGGGGGGGGGGGGGk."
+        db "GGGGGGGGGGGGGGk."
+gfx_stair:
+        db "NNNNNNNNNNNNNNNN"
+        db "NtttttttttttttnN"
+        db "NtttttttttttttnN"
+        db "NtttttttttttttnN"
+        db "NtttttttttttttnN"
+        db "NtttttttttttttnN"
+        db "NtttttttttttttnN"
+        db "NtttttttttttttnN"
+        db "NtttttttttttttnN"
+        db "NtttttttttttttnN"
+        db "NtttttttttttttnN"
+        db "NtttttttttttttnN"
+        db "NtttttttttttttnN"
+        db "NtttttttttttttnN"
+        db "NnnnnnnnnnnnnnnN"
+        db "NNNNNNNNNNNNNNNN"
+gfx_coin:
+        db "................"
+        db "......yyyy......"
+        db ".....yyyyyy....."
+        db "....yyyooyyy...."
+        db "....yyoyyyyy...."
+        db "....yyoyyyyy...."
+        db "....yyoyyyyy...."
+        db "....yyoyyyyy...."
+        db "....yyoyyyyy...."
+        db "....yyoyyyyy...."
+        db "....yyyooyyy...."
+        db ".....yyyyyy....."
+        db "......yyyy......"
+        db "................"
+        db "................"
+        db "................"
+gfx_flag:
+        db "......GGGG......"
+        db ".....GggggG....."
+        db ".....GggggG....."
+        db "......GGGG......"
+        db "......kGGk......"
+        db "......kGGk......"
+        db "......kGGk......"
+        db "......kGGk......"
+        db "......kGGk......"
+        db "......kGGk......"
+        db "......kGGk......"
+        db "......kGGk......"
+        db "......kGGk......"
+        db "......kGGk......"
+        db "......kGGk......"
+        db "......kGGk......"
+gfx_mario_stand:
+        db "....rrrrrr......"
+        db "...rrrrrrrrr...."
+        db "...NNNssNs......"
+        db "..NsNsssNsss...."
+        db "..NsNNsssNsss..."
+        db "..NNsssssNNNN..."
+        db "....sssssssss..."
+        db "...rrbrrrrr....."
+        db "..rrrbrrbrrr...."
+        db ".rrrrbbbbrrrr..."
+        db ".ssrbybbybrss..."
+        db ".sssbbbbbbsss..."
+        db "..sbbbbbbbbs...."
+        db "...bbb..bbb....."
+        db "..NNN....NNN...."
+        db ".NNNN....NNNN..."
+gfx_mario_run:
+        db "....rrrrrr......"
+        db "...rrrrrrrrr...."
+        db "...NNNssNs......"
+        db "..NsNsssNsss...."
+        db "..NsNNsssNsss..."
+        db "..NNsssssNNNN..."
+        db "....sssssssss..."
+        db "..rrrrbrrrr....."
+        db ".rrrrrrbbrrr...."
+        db ".ssrrbbbbbbr...."
+        db ".sssbbbbbbbs...."
+        db "..sbbbbbbbss...."
+        db "...bbbbbbbb....."
+        db "..NNNN..bbb....."
+        db ".NNNN....NNN...."
+        db ".NN.......NNN..."
+gfx_mario_jump:
+        db "....rrrrrr..ss.."
+        db "...rrrrrrrrrsss."
+        db "...NNNssNs.sss.."
+        db "..NsNsssNsss...."
+        db "..NsNNsssNsss..."
+        db "..NNsssssNNNN..."
+        db "....sssssssss..."
+        db "..rrrrbrrrrrr..."
+        db ".rrrrrbbrrrrrr.."
+        db "ssrrrbbbbbrrr..."
+        db "sssbbbbbbbbb...."
+        db "ssbbbbbbbbbb...."
+        db "..bbbbbbbbbb...."
+        db "..NNN...bbbb...."
+        db ".NNNN...NNNN...."
+        db ".NNN....NNNN...."
+gfx_super_top:
+        db ".....rrrrrr....."
+        db "....rrrrrrrrr..."
+        db "....NNNssNs....."
+        db "...NsNsssNsss..."
+        db "...NsNNsssNsss.."
+        db "...NNsssssNNNN.."
+        db ".....sssssss...."
+        db "....rrrrrrrr...."
+        db "...rrrrbrrrrr..."
+        db "..rrrrrbrrrrrr.."
+        db "..rrrrbbbbrrrr.."
+        db "..ssrbbbbbbrss.."
+        db "..sssbbbbbbssss."
+        db "..sssbybbybsss.."
+        db "...sbbbbbbbbs..."
+        db "....bbbbbbbb...."
+gfx_super_stand_bot:
+        db "....bbbbbbbb...."
+        db "....bbbbbbbb...."
+        db "....bbbbbbbb...."
+        db "....bbbbbbbb...."
+        db "....bbb..bbb...."
+        db "....bbb..bbb...."
+        db "....bbb..bbb...."
+        db "....bbb..bbb...."
+        db "....bbb..bbb...."
+        db "....bbb..bbb...."
+        db "....bbb..bbb...."
+        db "....bbb..bbb...."
+        db "...NNNN..NNNN..."
+        db "..NNNNN..NNNNN.."
+        db "..NNNNN..NNNNN.."
+        db "..NNNN....NNNN.."
+gfx_super_run_bot:
+        db "....bbbbbbbb...."
+        db "....bbbbbbbb...."
+        db "....bbbbbbbb...."
+        db "....bbbbbbbb...."
+        db "...bbbb..bbb...."
+        db "...bbb....bbb..."
+        db "..bbb......bbb.."
+        db "..bbb......bbb.."
+        db ".NNNN.......bbb."
+        db ".NNNN.......bbb."
+        db "............bbb."
+        db "...........NNNN."
+        db "...........NNNN."
+        db "................"
+        db "................"
+        db "................"
+gfx_super_jump_bot:
+        db "....bbbbbbbb...."
+        db "...bbbbbbbbb...."
+        db "..bbbbbbbbbb...."
+        db "..bbbb..bbbb...."
+        db ".bbbb....bbb...."
+        db ".bbb.....bbb...."
+        db "NNNN.....bbb...."
+        db "NNNN.....NNNN..."
+        db "NNN......NNNN..."
+        db "................"
+        db "................"
+        db "................"
+        db "................"
+        db "................"
+        db "................"
+        db "................"
+gfx_goomba:
+        db "................"
+        db "......nnnn......"
+        db "....nnnnnnnn...."
+        db "...nnnnnnnnnn..."
+        db "..nnwwnnnnwwnn.."
+        db "..nnwkwnnwkwnn.."
+        db ".nnnwkwnnwkwnnn."
+        db ".nnnnnnnnnnnnnn."
+        db ".nnnnnnnnnnnnnn."
+        db "..nnnsssssnnn..."
+        db "....ssssssss...."
+        db "...ssssssssss..."
+        db "..kkkssssskkk..."
+        db "..kkkk...kkkk..."
+        db "..kkk.....kkk..."
+        db "................"
+gfx_goomba_flat:
+        db "................"
+        db "................"
+        db "................"
+        db "................"
+        db "................"
+        db "................"
+        db "................"
+        db "................"
+        db "................"
+        db "....nnnnnnnn...."
+        db "..nnnnnnnnnnnn.."
+        db ".nnwknnnnwknnn.."
+        db ".nnnnnnnnnnnnn.."
+        db "..sssssssssss..."
+        db "..kkk.....kkk..."
+        db "................"
+gfx_koopa:
+        db "....gg.........."
+        db "...gggg........."
+        db "..ggyggg........"
+        db "..gggggg........"
+        db "...ggyyy........"
+        db "....yyyy..GGGG.."
+        db "...yyyyyyGggggG."
+        db "...yyyyyyGgyygG."
+        db "..yyyyyyyGggggG."
+        db "..yyyyyyyyGGGGy."
+        db "...yyyyyyyyyyy.."
+        db "....yyyyyyyyy..."
+        db "....yy....yyy..."
+        db "...yyy....yyy..."
+        db "..yyyy....yyyy.."
+        db "................"
+gfx_shell:
+        db "................"
+        db "................"
+        db "................"
+        db "................"
+        db "................"
+        db "......GGGG......"
+        db "....GGggggGG...."
+        db "...GgggGGgggG..."
+        db "..GggGggggGggG.."
+        db "..GgGGggggGGgG.."
+        db "..GggggggggggG.."
+        db "..wwGggggggGww.."
+        db "..wwwwwwwwwwww.."
+        db "...wwwwwwwwww..."
+        db "................"
+        db "................"
+gfx_mushroom:
+        db "................"
+        db "......rrrr......"
+        db "....rrwwwwrr...."
+        db "...rwwwrrwwwr..."
+        db "..rrwwwrrwwwrr.."
+        db "..rrrrrrrrrrrr.."
+        db "..rwwrrrrrrwwr.."
+        db "..rwwrrrrrrwwr.."
+        db "..rrrrrrrrrrrr.."
+        db "....wwsssswww..."
+        db "....wsskssskw..."
+        db "....wsssssssw..."
+        db ".....wwsssww...."
+        db "......wwwww....."
+        db "................"
+        db "................"
+gfx_dirt:
+        db "nnnnnnnnnnnnnnnn"
+        db "nnnNnnnnnnnnNnnn"
+        db "nnnnnnnnnnnnnnnn"
+        db "nnnnnnNnnnnnnnnn"
+        db "nnnnnnnnnnnnnnnn"
+        db "nnNnnnnnnnnnnnNn"
+        db "nnnnnnnnnnnnnnnn"
+        db "nnnnnnnnnNnnnnnn"
+        db "nnnnnnnnnnnnnnnn"
+        db "nnnNnnnnnnnnnnnn"
+        db "nnnnnnnnnnnnNnnn"
+        db "nnnnnnnnnnnnnnnn"
+        db "nnNnnnnnnnnNnnnn"
+        db "nnnnnnnnnnnnnnnn"
+        db "nnnnnNnnnnnnnnNn"
+        db "nnnnnnnnnnnnnnnn"
+gfx_end:
+GFX_BYTES       equ gfx_end - gfx_start
