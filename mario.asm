@@ -2590,13 +2590,13 @@ DebugKeys:
 ; ======================================================================
 
 ; ----------------------------------------------------------------------
-;  Name              : ResetLevel
-;  Purpose           : Restores [map_work] from [map_orig], resets [enemies]
-;                      from [enemy_init], and resets hero position, HP,
-;                      camera, and 300-s clock (preserving score/coins/lives).
-;  Inputs            : [map_orig], [enemy_init].
-;  Outputs           : Re-initializes level map, entities, hero, and clock.
-;  Registers Changed : None (PUSHA/POPA, ES preserved).
+;  Name              : ResetLevel 
+;  Purpose           : Restores [map_work] from [map_orig], resets [enemies] 
+;                      from [enemy_init], and resets hero position, HP, 
+;                      camera, and 300-s clock (preserving score/coins/lives). 
+;  Inputs            : [map_orig], [enemy_init]. 
+;  Outputs           : Re-initializes level map, entities, hero, and clock. 
+;  Registers Changed : None (PUSHA/POPA, ES preserved). 
 ; ----------------------------------------------------------------------
 ResetLevel:
         pusha
@@ -2873,12 +2873,12 @@ DrawGameFrame:
 ; ======================================================================
 
 ; ----------------------------------------------------------------------
-;  Name              : DrawTitle 
-;  Purpose           : Renders the Title Screen with brick border, ground, 
-;                      Mario/Goomba art, title banner, menu box, and credits. 
-;  Inputs            : [menu_sel]. 
-;  Outputs           : Draws complete title screen into [fb_seg]. 
-;  Registers Changed : None (PUSHA/POPA). 
+;  Name              : DrawTitle
+;  Purpose           : Renders the Title Screen with brick border, ground,
+;                      Mario/Goomba art, title banner, menu box, and credits.
+;  Inputs            : [menu_sel].
+;  Outputs           : Draws complete title screen into [fb_seg].
+;  Registers Changed : None (PUSHA/POPA).
 ; ----------------------------------------------------------------------
 DrawTitle:
         pusha
