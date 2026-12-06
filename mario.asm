@@ -1648,13 +1648,13 @@ MarioMoveY:
 ; ======================================================================
 
 ; ----------------------------------------------------------------------
-;  Name              : HitBlock
-;  Purpose           : Handles overhead head-bonk actions on bricks (break
-;                      if Super +50), coin '?' blocks (+200), and mushroom
-;                      '?' blocks (spawn mushroom).
-;  Inputs            : [BP+6] = world X, [BP+4] = world Y of hit tile.
-;  Outputs           : Updates [map_work], score/coins, or spawns mushroom.
-;  Registers Changed : None (cleans 4 bytes from stack).
+;  Name              : HitBlock 
+;  Purpose           : Handles overhead head-bonk actions on bricks (break 
+;                      if Super +50), coin '?' blocks (+200), and mushroom 
+;                      '?' blocks (spawn mushroom). 
+;  Inputs            : [BP+6] = world X, [BP+4] = world Y of hit tile. 
+;  Outputs           : Updates [map_work], score/coins, or spawns mushroom. 
+;  Registers Changed : None (cleans 4 bytes from stack). 
 ; ----------------------------------------------------------------------
 HitBlock:
         push    bp
@@ -2590,13 +2590,13 @@ DebugKeys:
 ; ======================================================================
 
 ; ----------------------------------------------------------------------
-;  Name              : ResetLevel 
-;  Purpose           : Restores [map_work] from [map_orig], resets [enemies] 
-;                      from [enemy_init], and resets hero position, HP, 
-;                      camera, and 300-s clock (preserving score/coins/lives). 
-;  Inputs            : [map_orig], [enemy_init]. 
-;  Outputs           : Re-initializes level map, entities, hero, and clock. 
-;  Registers Changed : None (PUSHA/POPA, ES preserved). 
+;  Name              : ResetLevel
+;  Purpose           : Restores [map_work] from [map_orig], resets [enemies]
+;                      from [enemy_init], and resets hero position, HP,
+;                      camera, and 300-s clock (preserving score/coins/lives).
+;  Inputs            : [map_orig], [enemy_init].
+;  Outputs           : Re-initializes level map, entities, hero, and clock.
+;  Registers Changed : None (PUSHA/POPA, ES preserved).
 ; ----------------------------------------------------------------------
 ResetLevel:
         pusha
