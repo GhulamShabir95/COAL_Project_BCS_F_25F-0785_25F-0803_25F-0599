@@ -2873,12 +2873,12 @@ DrawGameFrame:
 ; ======================================================================
 
 ; ----------------------------------------------------------------------
-;  Name              : DrawTitle
-;  Purpose           : Renders the Title Screen with brick border, ground,
-;                      Mario/Goomba art, title banner, menu box, and credits.
-;  Inputs            : [menu_sel].
-;  Outputs           : Draws complete title screen into [fb_seg].
-;  Registers Changed : None (PUSHA/POPA).
+;  Name              : DrawTitle 
+;  Purpose           : Renders the Title Screen with brick border, ground, 
+;                      Mario/Goomba art, title banner, menu box, and credits. 
+;  Inputs            : [menu_sel]. 
+;  Outputs           : Draws complete title screen into [fb_seg]. 
+;  Registers Changed : None (PUSHA/POPA). 
 ; ----------------------------------------------------------------------
 DrawTitle:
         pusha
@@ -3173,12 +3173,12 @@ StatePlaying:
         ret
 
 ; ----------------------------------------------------------------------
-;  Name              : StatePaused 
-;  Purpose           : Freezes gameplay while paused; resumes on P or 
-;                      returns to the Title Screen on Esc. 
-;  Inputs            : [keyhit+KEY_P], [keyhit+KEY_ESC]. 
-;  Outputs           : Updates [game_state] to ST_PLAY or ST_TITLE. 
-;  Registers Changed : None (PUSHA/POPA). 
+;  Name              : StatePaused
+;  Purpose           : Freezes gameplay while paused; resumes on P or
+;                      returns to the Title Screen on Esc.
+;  Inputs            : [keyhit+KEY_P], [keyhit+KEY_ESC].
+;  Outputs           : Updates [game_state] to ST_PLAY or ST_TITLE.
+;  Registers Changed : None (PUSHA/POPA).
 ; ----------------------------------------------------------------------
 StatePaused:
         pusha
