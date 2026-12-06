@@ -1189,12 +1189,12 @@ DrawMap:
 ; ======================================================================
 
 ; ----------------------------------------------------------------------
-;  Name              : AddScore
-;  Purpose           : Adds 16-bit points to the 32-bit score using
-;                      ADD/ADC and clamps the total to 999,999 (0F423Fh).
-;  Inputs            : [BP+4] = points to add (unsigned word).
-;  Outputs           : Updates [score_lo] and [score_hi].
-;  Registers Changed : None (cleans 2 bytes from stack).
+;  Name              : AddScore 
+;  Purpose           : Adds 16-bit points to the 32-bit score using 
+;                      ADD/ADC and clamps the total to 999,999 (0F423Fh). 
+;  Inputs            : [BP+4] = points to add (unsigned word). 
+;  Outputs           : Updates [score_lo] and [score_hi]. 
+;  Registers Changed : None (cleans 2 bytes from stack). 
 ; ----------------------------------------------------------------------
 AddScore:
         push    bp
@@ -1648,13 +1648,13 @@ MarioMoveY:
 ; ======================================================================
 
 ; ----------------------------------------------------------------------
-;  Name              : HitBlock 
-;  Purpose           : Handles overhead head-bonk actions on bricks (break 
-;                      if Super +50), coin '?' blocks (+200), and mushroom 
-;                      '?' blocks (spawn mushroom). 
-;  Inputs            : [BP+6] = world X, [BP+4] = world Y of hit tile. 
-;  Outputs           : Updates [map_work], score/coins, or spawns mushroom. 
-;  Registers Changed : None (cleans 4 bytes from stack). 
+;  Name              : HitBlock
+;  Purpose           : Handles overhead head-bonk actions on bricks (break
+;                      if Super +50), coin '?' blocks (+200), and mushroom
+;                      '?' blocks (spawn mushroom).
+;  Inputs            : [BP+6] = world X, [BP+4] = world Y of hit tile.
+;  Outputs           : Updates [map_work], score/coins, or spawns mushroom.
+;  Registers Changed : None (cleans 4 bytes from stack).
 ; ----------------------------------------------------------------------
 HitBlock:
         push    bp
