@@ -3173,12 +3173,12 @@ StatePlaying:
         ret
 
 ; ----------------------------------------------------------------------
-;  Name              : StatePaused
-;  Purpose           : Freezes gameplay while paused; resumes on P or
-;                      returns to the Title Screen on Esc.
-;  Inputs            : [keyhit+KEY_P], [keyhit+KEY_ESC].
-;  Outputs           : Updates [game_state] to ST_PLAY or ST_TITLE.
-;  Registers Changed : None (PUSHA/POPA).
+;  Name              : StatePaused 
+;  Purpose           : Freezes gameplay while paused; resumes on P or 
+;                      returns to the Title Screen on Esc. 
+;  Inputs            : [keyhit+KEY_P], [keyhit+KEY_ESC]. 
+;  Outputs           : Updates [game_state] to ST_PLAY or ST_TITLE. 
+;  Registers Changed : None (PUSHA/POPA). 
 ; ----------------------------------------------------------------------
 StatePaused:
         pusha
